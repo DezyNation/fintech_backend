@@ -292,6 +292,7 @@ Route::prefix("callback/payout")
         Route::get("branchx", "branchx");
         Route::any("m2money", "m2money");
         Route::any("zaypay", "zaypay");
+        Route::get("ysrpay", "ysrpay");
     });
 
 Route::get("fail-transaction/{transction_id}", function (

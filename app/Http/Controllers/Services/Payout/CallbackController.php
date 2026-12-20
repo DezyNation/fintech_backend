@@ -890,4 +890,85 @@ class CallbackController extends Controller
 
         return $data;
     }
+
+    /**
+     * YSRPAY webhook (GET).
+     * ?status=2&mobile=..&amount=5000.00&rpid=S..&agentid=<our reference_id>&opid=<UTR>&msg=..
+     * status: 1 = pending, 2 = success, 3 = failed, 4 = refund
+     */
+    public function ysrpay(Request $request)
+    {
+        Log::info(["callback-ysrpay" => $request->all(), "ip" => $request->ip()]);
+
+        $allowed_ips = array_filter(
+            array_map("trim", explode(",", (string) config("services.ysrpay.callback_ips"))),
+        );
+        if (!empty($allowed_ips) && !in_array($request->ip(), $allowed_ips, true)) {
+            Log::warning("ysrpay_callback_ip_rejected", ["ip" => $request->ip()]);
+            return response("Forbidden", 403);
+        }
+
+        $reference_id = (string) ($request->query("agentid") ?? $request->query("AGENTID"));
+        $rpid = (string) ($request->query("rpid") ?? $request->query("RPID"));
+        $status = YsrpayController::mapStatus($request->query("status") ?? $request->query("STATUS"));
+        $utr = $request->query("opid") ?? $request->query("OPID");
+
+        if ($reference_id === "" || $rpid === "") {
+            return response("Invalid callback", 400);
+        }
+
+        return DB::transaction(function () use ($request, $reference_id, $rpid, $status, $utr) {
+            $payout = Payout::where("reference_id", $reference_id)
+                ->where("provider", "ysrpay")
+                ->lockForUpdate()
+                ->first();
+
+            if (!$payout) {
+                Log::info("ysrpay_callback_payout_not_found", ["reference_id" => $reference_id]);
+                return response("Success", 200);
+            }
+
+            // Webhook is unsigned GET: accept it only if it carries the rpid
+            // YSRPAY returned to us at initiation and the same amount.
+            $stored_rpid = (string) ($payout->metadata["rpid"] ?? "");
+            $amount = $request->query("amount") ?? $request->query("AMOUNT");
+            if (
+                $stored_rpid === "" ||
+                !hash_equals($stored_rpid, $rpid) ||
+                ($amount !== null && abs((float) $amount - (float) $payout->amount) > 0.009)
+            ) {
+                Log::warning("ysrpay_callback_mismatch", [
+                    "reference_id" => $reference_id,
+                    "rpid" => $rpid,
+                    "amount" => $amount,
+                ]);
+                return response("Invalid callback", 400);
+            }
+
+            // Already settled: never refund or flip twice.
+            if (in_array($payout->status, ["failed", "reversed", "refunded", "refund", "success"])) {
+                return response("Success", 200);
+            }
+
+            $lock = $this->lockRecords($payout->user_id);
+            if (!$lock->get()) {
+                throw new HttpResponseException(
+                    response()->json(["data" => ["message" => "Failed to acquire lock"]], 423),
+                );
+            }
+
+            if ($status === "success") {
+                $payout->update(["status" => "success", "utr" => $utr]);
+            } elseif (in_array($status, ["failed", "refunded"])) {
+                TransactionController::reverseTransaction($payout->reference_id);
+                $payout->update([
+                    "status" => $status,
+                    "description" => $request->query("msg") ?? $payout->description,
+                ]);
+            }
+
+            $lock->release();
+            return response("Success", 200);
+        }, 2);
+    }
 }

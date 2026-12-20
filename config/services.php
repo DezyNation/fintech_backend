@@ -167,4 +167,14 @@ return [
         "wallet_id" => env("ZAPAY24_WALLET_ID"),
         "password" => env("ZAPAY24_PASSWORD"),
     ],
+
+    "ysrpay" => [
+        "base_url" => env("YSRPAY_BASE_URL", "http://api.opencsp.in"),
+        "user_id" => env("YSRPAY_USER_ID"),
+        "token" => env("YSRPAY_TOKEN"),
+        "outlet_id" => env("YSRPAY_OUTLET_ID"),
+        "default_bank_id" => env("YSRPAY_DEFAULT_BANK_ID"),
+        // Comma-separated IPs allowed to hit the webhook; empty = allow all
+        "callback_ips" => env("YSRPAY_CALLBACK_IPS"),
+    ],
 ];
